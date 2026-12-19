@@ -720,7 +720,8 @@ class AutodomoBridge:
             if domain == "remote" and not self._remote_allowed(entity_id, data):
                 _LOGGER.warning("comando %s fora da lista de %s - ignorado", cmd_id, entity_id)
                 return
-            _LOGGER.debug("comando %s: %s.%s %s -> %s", cmd_id, domain, service, data, entity_id)
+            # So' os nomes dos campos: o valor pode ser segredo (codigo do alarme).
+            _LOGGER.debug("comando %s: %s.%s %s -> %s", cmd_id, domain, service, sorted(data), entity_id)
             await self.hass.services.async_call(domain, service, {"entity_id": entity_id, **data}, blocking=True)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("falha ao executar comando %s", cmd_id)

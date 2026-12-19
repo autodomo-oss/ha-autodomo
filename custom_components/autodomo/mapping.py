@@ -1,7 +1,7 @@
 """Traducao entre entidades do Home Assistant e o modelo do AutoDomo.
 
 Contrato: AutoDomo/autodomo-cloud docs/modelo-dados.md. `kind` = dominio do
-HA (input_boolean vira `switch`); `caps` descreve o que o dispositivo faz;
+HA (input_boolean vira `switch`, input_number vira `number`); `caps` descreve o que o dispositivo faz;
 `state` leva so' o que o app precisa mostrar.
 """
 
@@ -24,10 +24,10 @@ def device_id_for(entity_id: str) -> str:
 
 KINDS = (
     "light", "switch", "cover", "sensor", "binary_sensor", "climate", "lock", "fan", "scene", "button",
-    "media_player", "vacuum", "alarm_control_panel", "valve", "water_heater", "humidifier", "camera", "remote",
+    "media_player", "vacuum", "alarm_control_panel", "valve", "water_heater", "humidifier", "camera", "remote", "number",
 )
 # Dominios com '_' no nome primeiro: "binary_sensor_x" nao pode virar "binary.sensor_x".
-_DOMAINS = sorted({*KINDS, "input_boolean"}, key=len, reverse=True)
+_DOMAINS = sorted({*KINDS, "input_boolean", "input_number"}, key=len, reverse=True)
 
 
 def entity_id_for(device_id: str) -> str | None:
@@ -41,6 +41,8 @@ def entity_id_for(device_id: str) -> str | None:
 def kind_for(domain: str) -> str | None:
     if domain == "input_boolean":
         return "switch"
+    if domain == "input_number":
+        return "number"
     if domain in KINDS:
         return domain
     return None
@@ -190,6 +192,17 @@ def device_payload(state: State, room: str | None) -> dict[str, Any] | None:
         caps["onoff"] = True
         if features & 4 and attrs.get("activity_list"):  # ACTIVITY (ex: Harmony)
             caps["activities"] = [str(a) for a in attrs["activity_list"]][:30]
+    elif kind == "number":
+        # Valor ajustavel (number.* / input_number.*): porcoes do alimentador,
+        # tempo de irrigacao, volume... O app desenha de `min` a `max`.
+        caps["set_value"] = True
+        for key in ("min", "max", "step"):
+            if _num(attrs.get(key)) is not None:
+                caps[key] = _num(attrs[key])
+        if attrs.get("unit_of_measurement"):
+            caps["unit"] = attrs["unit_of_measurement"]
+        if attrs.get("device_class"):
+            caps["device_class"] = attrs["device_class"]
 
     payload: dict[str, Any] = {
         "kind": kind,
@@ -299,6 +312,11 @@ def state_payload(state: State, ts_ms: int) -> dict[str, Any]:
         out["on"] = state.state == STATE_ON
         if attrs.get("current_activity"):
             out["activity"] = str(attrs["current_activity"])[:80]
+    elif kind == "number":
+        if _num(state.state) is not None:
+            out["value"] = _num(state.state)
+        if attrs.get("unit_of_measurement"):
+            out["unit"] = attrs["unit_of_measurement"]
     return out
 
 
@@ -401,4 +419,9 @@ def service_for_command(domain: str, action: str, params: Any) -> tuple[str, str
         activity = p.get("activity")
         if action == "set_activity" and isinstance(activity, str) and 0 < len(activity) <= 100:
             return domain, "turn_on", {"activity": activity}
+    elif kind == "number":
+        # Fora de min/max o proprio Home Assistant recusa.
+        value = _num(p.get("value"))
+        if action == "set_value" and value is not None and not isinstance(p.get("value"), bool):
+            return domain, "set_value", {"value": value}
     return None

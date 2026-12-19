@@ -53,13 +53,16 @@ SUPPORTED_DOMAINS: tuple[str, ...] = (
     "humidifier",
     "camera",
     "remote",
+    "number",
+    "input_number",
 )
 
 # Pre-selecionados na instalacao e cobertos pelo "expor automaticamente":
 # o que a pessoa controla. Sensores ficam de fora por padrao (costumam ser
 # dezenas de entidades de sistema); media_player tambem (o HA cria varios de
 # Chromecast/Spotify/grupos), remote (cada TV/Broadlink cria um) e alarme
-# (seguranca: so' se a pessoa escolher).
+# (seguranca: so' se a pessoa escolher) e number (a maioria e' ajuste interno
+# de aparelho: brilho de tela, calibracao...).
 AUTO_DOMAINS: tuple[str, ...] = ("light", "switch", "cover", "climate", "lock", "fan", "vacuum", "valve", "water_heater", "humidifier")
 
 STATE_DEBOUNCE_S = 0.3
