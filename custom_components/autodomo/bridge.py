@@ -40,7 +40,7 @@ from .const import (
     STREAM_RETRY_MAX_S,
     STREAM_RETRY_MIN_S,
 )
-from . import alexa, meshmap
+from . import alexa, gateways, meshmap
 from .firebase import FirebaseAuthError, FirebaseClient, FirebaseError, StreamTokenExpired
 from .mapping import device_id_for, device_payload, entity_id_for, service_for_command, state_payload
 
@@ -106,6 +106,11 @@ class AutodomoBridge:
         # Mapa da rede mesh (tela escondida do app): uma varredura por vez.
         self._meshmap_task: asyncio.Task[None] | None = None
         self._meshmap_last = 0.0
+        # Gateways da mesh (online/offline pelo MQTT); rede sem gateway deixa
+        # as entidades dela indisponiveis no app.
+        self._gw: gateways.GatewayWatch | None = None
+        self._net_cache: dict[str, int | None] = {}
+        self._nets_down: frozenset[int] = frozenset()
 
     # ----- ciclo de vida -----
 
@@ -124,6 +129,7 @@ class AutodomoBridge:
                 async_track_state_change_event(self.hass, list(self.entity_ids), self._on_state_changed)
             )
         self._load_remote_commands()
+        await self._start_gateways()
         await self._publish_devices()
         await self._publish_all_states()
         self._check_missing_entities()
@@ -157,6 +163,9 @@ class AutodomoBridge:
         self._tasks.clear()
         for sid in list(self._rtc):
             self._rtc_close(sid)
+        if self._gw is not None:
+            self._gw.stop()
+            self._gw = None
         if not self.auth_failed:
             try:
                 await self.client.patch(self._bridge_path(), {"online": False, "lastSeen": _now_ms()})
@@ -529,7 +538,7 @@ class AutodomoBridge:
                 continue
             if entity_id not in self._published and not await self._publish_device(entity_id, state):
                 continue
-            updates[device_id_for(entity_id)] = state_payload(state, ts)
+            updates[device_id_for(entity_id)] = self._state_doc(entity_id, state, ts)
         if updates:
             await self.client.patch(f"homes/{self.home_id}/state", updates)
 
@@ -541,7 +550,7 @@ class AutodomoBridge:
             if state is None:
                 continue
             if await self._publish_device(entity_id, state):
-                await self.client.put(self._state_path(device_id_for(entity_id)), state_payload(state, _now_ms()))
+                await self.client.put(self._state_path(device_id_for(entity_id)), self._state_doc(entity_id, state, _now_ms()))
 
     # ----- reparos: entidade escolhida que nao existe mais -----
 
@@ -613,11 +622,72 @@ class AutodomoBridge:
         try:
             if entity_id not in self._published and not await self._publish_device(entity_id, state):
                 return
-            await self.client.put(self._state_path(device_id_for(entity_id)), state_payload(state, _now_ms()))
+            await self.client.put(self._state_path(device_id_for(entity_id)), self._state_doc(entity_id, state, _now_ms()))
         except FirebaseAuthError as err:
             self._on_auth_failed(err)
         except FirebaseError as err:
             _LOGGER.warning("falha ao publicar estado de %s: %s", entity_id, err)
+
+    def _state_doc(self, entity_id: str, state: Any, ts: int) -> dict[str, Any]:
+        doc = state_payload(state, ts)
+        if self._nets_down and (net := self._mesh_net(entity_id)) is not None and net in self._nets_down:
+            doc["available"] = False  # gateway da mesh fora: o ultimo estado do HA nao vale
+        return doc
+
+    def _mesh_net(self, entity_id: str) -> int | None:
+        """Rede mesh AutoDomo da entidade (aparelho do HA autodomo_<rede>_<id>), ou None."""
+        if entity_id in self._net_cache:
+            return self._net_cache[entity_id]
+        net: int | None = None
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is not None and entry.device_id and (device := dr.async_get(self.hass).async_get(entry.device_id)):
+            for domain, ident in device.identifiers:
+                if domain == "mqtt" and (m := re.match(r"autodomo_(\d+)_", str(ident))):
+                    net = int(m.group(1))
+                    break
+        self._net_cache[entity_id] = net
+        return net
+
+    # ----- gateways da mesh -----
+
+    async def _start_gateways(self) -> None:
+        try:
+            known = await self.client.get(f"{self._bridge_path()}/gateways")
+        except FirebaseError as err:
+            _LOGGER.debug("nao deu pra ler os gateways conhecidos: %s", err)
+            known = None
+        self._gw = gateways.GatewayWatch(
+            self.hass, known if isinstance(known, dict) else None, self._write_gateway, self._on_gateways_changed
+        )
+        self._nets_down = self._current_nets_down()
+        try:
+            await self._gw.async_start()
+        except Exception:  # noqa: BLE001 - sem MQTT a ponte segue sem o aviso de gateway
+            _LOGGER.warning("nao deu pra acompanhar os gateways da mesh pelo MQTT", exc_info=True)
+
+    def _current_nets_down(self) -> frozenset[int]:
+        if self._gw is None:
+            return frozenset()
+        return frozenset(n for n in self._gw.nets() if self._gw.net_down(n))
+
+    async def _write_gateway(self, gw_id: str, payload: dict[str, Any]) -> None:
+        try:
+            await self.client.patch(f"{self._bridge_path()}/gateways/{gw_id}", payload)
+        except FirebaseAuthError as err:
+            self._on_auth_failed(err)
+        except FirebaseError as err:
+            _LOGGER.warning("falha ao gravar o gateway %s: %s", gw_id, err)
+
+    @callback
+    def _on_gateways_changed(self) -> None:
+        down = self._current_nets_down()
+        flipped = down ^ self._nets_down
+        self._nets_down = down
+        if not flipped:
+            return
+        for entity_id in list(self._published):
+            if self._mesh_net(entity_id) in flipped:
+                self.hass.async_create_task(self._push_state(entity_id))
 
     # ----- comandos (e sessoes de camera: mesmo esquema de stream) -----
 
