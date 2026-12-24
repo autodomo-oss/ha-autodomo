@@ -39,6 +39,9 @@ TVs/som e alarme você escolhe. Tudo pode ser mudado depois em *Configurar*.
   leitura, um aparelho por vez — e grava no app endereço, tipo, firmware,
   nome/cômodo do aparelho no HA e o RSSI de cada vizinho. Sem MQTT no HA, nada
   acontece.
+- Aviso de gateway offline (só para gateways AutoDomo BLE Mesh): o HA acompanha
+  pelo próprio MQTT se cada gateway está online e grava isso no app — ver
+  [Status do gateway](#status-do-gateway-o-que-sai-de-casa).
 
 ## O que é exposto
 
@@ -104,6 +107,39 @@ Claude) for analysis. Home members get a link with a random key. The link stops
 working after 24 h and a scheduled cloud job (`snapshotCleanup`, every 60 min)
 deletes images older than 24 h. Unselect the camera in *Configure* to stop all
 uploads from it.
+
+## Status do gateway (o que sai de casa)
+
+Só para quem usa gateways AutoDomo BLE Mesh. Serve para avisar quando o gateway
+cai, porque sem ele as luzes da mesh não obedecem o app, a Alexa nem o HA.
+
+O HA lê pelo próprio MQTT o tópico `.../device/<id>/online` de cada aparelho
+AutoDomo e, para saber quais são gateways, faz uma consulta só de leitura
+(`AT+MESHNODES?`). De cada gateway, grava em
+`homes/{casa}/bridges/{ponte}/gateways/{id}` no Firebase Realtime Database do
+AutoDomo:
+
+- online ou offline e a hora da última mudança;
+- o nome do gateway no HA e o número da rede mesh;
+- o identificador do gateway (`{id}`), que contém o endereço MAC dele.
+
+Offline só conta depois de 2 minutos. Aí o dono e os administradores da casa
+recebem um aviso no celular (e outro quando ele volta) e, se todos os gateways
+daquela rede estiverem offline, as luzes dela aparecem indisponíveis no app. Sem
+MQTT no HA, nada disso acontece.
+
+### Mesh gateway status (English)
+
+Only for AutoDomo BLE Mesh gateways. HA reads each AutoDomo device's
+`.../device/<id>/online` topic from its own MQTT and sends one read-only query
+(`AT+MESHNODES?`) to find out which devices are gateways. For each gateway it
+stores in `homes/{home}/bridges/{bridge}/gateways/{id}` in the AutoDomo Firebase
+Realtime Database: online/offline, the time of the last change, the gateway's
+name in HA, the mesh network number, and the gateway id, which contains its MAC
+address. A gateway counts as offline only after 2 minutes; then the home owner
+and admins get a push notification (and another one when it is back) and, if
+every gateway of that network is offline, its lights show as unavailable in the
+app. Without MQTT in HA, none of this happens.
 
 ## Problemas comuns
 
